@@ -4720,7 +4720,11 @@ for cfg in /etc/ssh/sshd_config /boot/system/settings/ssh/sshd_config; do
 	[ -f "$cfg" ] && break
 done
 sshd=`command -v sshd` && [ -f "$cfg" ] || { echo "no OpenSSH server here"; exit 0; }
-"$sshd" -t || { echo "sshd -t rejects the config as it is"; exit 1; }
+"$sshd" -t || {
+	command -v dropbear >/dev/null && { echo "dropbear answers here, not OpenSSH"; exit 0; }
+	echo "sshd -t rejects the config as it is"
+	exit 1
+}
 if ! err=`"$sshd" -t -o PerSourcePenalties=no 2>&1`; then
 	echo "$err"
 	case $err in *"Bad configuration option"*) exit 0 ;; esac
