@@ -68,6 +68,19 @@ sudo apt-get update
 sudo apt-get install -y musl-tools wget bzip2 grub-pc-bin grub2-common \
                         e2fsprogs parted squashfs-tools erofs-utils
 
+# GitHub's ubuntu-26.04 runners install the amd64v3 variant of the Ubuntu
+# packages. Its gcc, musl and libgcc hold or make code for x86-64-v3 (AVX2,
+# BMI2). A dropbear built with them dies on the older CPU models anyvm uses
+# (Nehalem on Windows): Android boots, ssh never answers (blissos-builder
+# v2.0.4). Switch the variant off and take the plain amd64 packages.
+_variant="$(dpkg-query -W -f '${Architecture-Variant}' musl-dev)"
+if [ -n "$_variant" ]; then
+  echo "=== blissos: $_variant packages -> plain amd64 ==="
+  echo '#clear APT::Architecture-Variants;' | sudo tee /etc/apt/apt.conf.d/zz-plain-amd64
+  sudo apt-get update
+  sudo apt-get install -y --reinstall musl-dev "libgcc-$(gcc -dumpversion)-dev"
+fi
+
 ###############################################################################
 # 2. cross-build a *fully static* dropbear (musl) + pre-generate keys (host-side)
 #    musl-gcc defaults to PIE/dynamic, so force -static -no-pie and assert it.
@@ -99,7 +112,7 @@ _work="$(mktemp -d)"
   tar xjf "$_tb"
   cd "dropbear-${DROPBEAR_VER}"
   ./configure --disable-zlib --disable-pam CC=musl-gcc \
-              CFLAGS="-Os -no-pie" LDFLAGS="-static -no-pie" >/dev/null
+              CFLAGS="-Os -no-pie -march=x86-64" LDFLAGS="-static -no-pie" >/dev/null
   make -j"$(nproc)" STATIC=1 LDFLAGS="-static -no-pie" \
        PROGRAMS="dropbear dropbearkey scp" >/dev/null
 )
@@ -113,6 +126,14 @@ file "$_db" | grep -q "statically linked" || { echo "ERROR: dropbear is not stat
 # login shell). Android/toybox ships no scp and dropbear has no sftp server,
 # so without this binary no host->guest file copy works at all.
 file "$_scp" | grep -q "statically linked" || { echo "ERROR: scp is not static"; exit 1; }
+# Neither may hold x86-64-v3 code (see the packages above): AVX, FMA and F16C
+# (v...), BMI, lzcnt, movbe. grep must end with 1, "no match".
+for _p in "$_db" "$_scp"; do
+  objdump -d --no-show-raw-insn "$_p" > "$_work/dis.txt"
+  _rc=0
+  grep -E -m 5 '[[:space:]](v[a-z0-9]+|andn|bextr|blsi|blsmsk|blsr|bzhi|lzcnt|movbe|mulx|pdep|pext|rorx|sarx|shlx|shrx)([[:space:]]|$)' "$_work/dis.txt" || _rc=$?
+  [ "$_rc" -eq 1 ] || { echo "ERROR: $_p has x86-64-v3 instructions (grep rc=$_rc)"; exit 1; }
+done
 "$_dbkey" -t rsa     -f "$_work/dropbear_rsa_host_key"     >/dev/null 2>&1
 "$_dbkey" -t ed25519 -f "$_work/dropbear_ed25519_host_key" >/dev/null 2>&1
 ssh-keygen -t rsa -f "$_work/guest_id_rsa" -q -N ""        # the guest's own ~/.ssh key
